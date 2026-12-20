@@ -63662,7 +63662,7 @@ local function createNativeLibrary()
                 local now, entries = os.clock(), pulseKnifeAim.hcache[argument4]
                 if entries then
                     if not argument6 then
-                        if now - entries.at < 0.22 then
+                        if now - entries.at < 0.08 then
                             if entries.horizon >= horizon - 0.05 then
                                 return entries
                             end
@@ -63713,6 +63713,9 @@ local function createNativeLibrary()
                                         entries2.w, entries2.traj, value[calculatedValue2] =
                                             math.max(counter2 * 0.8, 0.15), traj, entries2
                                     end
+                                end
+                                if argument3.extraHyps then
+                                    pcall(argument3.extraHyps, argument5, tNow, horizon, result, argument3.mode(argument5))
                                 end
                                 calculatedValue = argument3.anomaly and argument3.anomaly(argument5, tNow)
                                 if calculatedValue then
@@ -63803,7 +63806,7 @@ local function createNativeLibrary()
                 end
                 local hyps, body = rootPart.hyps, rootPart.body
                 local unit, tausResult =
-                    math.clamp(os.clock() - rootPart.tNow, 0, 0.5), value.taus(value.mode(entry), nil, 1)
+                    math.clamp(os.clock() - rootPart.tNow, 0, 0.5) + (pulseKnifeAim.timeOff or 0) / 1000 + (getgenv().__pulseMsEx and getgenv().__pulseMsEx() or 0), value.taus(value.mode(entry), nil, 1)
                 p, rootPart =
                     if argument4 >= 1
                         then tausResult
@@ -63950,6 +63953,13 @@ local function createNativeLibrary()
                 end
                 p3 = rootPart.p
                 p3 = if clampedValue ~= 1 then position + (p3 - position) * clampedValue else p3
+                do
+                    local los = p3 - argument3
+                    if los.Magnitude > 0.1 then
+                        p3 = p3 + los.Unit * (pulseKnifeAim.depthOff or 0)
+                    end
+                    p3 = p3 + Vector3.new(0, pulseKnifeAim.heightOff or 0, 0)
+                end
                 return p3, rootPart.s, (p3 - argument3).Magnitude / speed
             end
             local function aim()
@@ -63966,7 +63976,7 @@ local function createNativeLibrary()
                 end
                 local now = os.clock()
                 if pulseKnifeAim.cache then
-                    if now - (pulseKnifeAim.cacheT or 0) < 0.035 then
+                    if now - (pulseKnifeAim.cacheT or 0) < 0.02 then
                         return pulseKnifeAim.cache
                     end
                 end
@@ -64411,6 +64421,42 @@ local function createNativeLibrary()
                         Decimals = 0,
                         Callback = function(lead)
                             pulseKnifeAim.lead = lead
+                            pulseKnifeAim.cache = nil
+                        end,
+                    })
+                    uiPage:Slider({
+                        Text = "Depth Offset",
+                        Min = -15,
+                        Max = 15,
+                        Default = 0,
+                        Decimals = 1,
+                        Suffix = " st",
+                        Callback = function(v)
+                            pulseKnifeAim.depthOff = v
+                            pulseKnifeAim.cache = nil
+                        end,
+                    })
+                    uiPage:Slider({
+                        Text = "Height Offset",
+                        Min = -5,
+                        Max = 5,
+                        Default = 0,
+                        Decimals = 2,
+                        Suffix = " st",
+                        Callback = function(v)
+                            pulseKnifeAim.heightOff = v
+                            pulseKnifeAim.cache = nil
+                        end,
+                    })
+                    uiPage:Slider({
+                        Text = "Time Offset",
+                        Min = -100,
+                        Max = 300,
+                        Default = 0,
+                        Decimals = 0,
+                        Suffix = " ms",
+                        Callback = function(v)
+                            pulseKnifeAim.timeOff = v
                             pulseKnifeAim.cache = nil
                         end,
                     })
@@ -77927,6 +77973,11 @@ local function createNativeLibrary()
                     return
                 end
                 enabled, enabled2 = true, false
+                local homeCF
+                pcall(function()
+                    local myRoot = localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
+                    homeCF = myRoot and myRoot.CFrame
+                end)
                 task.spawn(function()
                     pcall(function()
                         local value2, callback3, packedValues = isActive4(), ipairs, packValues(players:GetPlayers())
@@ -77979,6 +78030,49 @@ local function createNativeLibrary()
                         end
                     end)
                     enabled = false
+                    -- возврат на место, где стоял до флинга, пока не простоим там несколько секунд
+                    if homeCF then
+                        pcall(function()
+                            local started = os.clock()
+                            local startChar = localPlayer.Character
+                            -- ждём, пока флинг реально закончится
+                            while os.clock() - started < 12
+                                and (rawget(getgenv(), "__pulseManualFling") == true
+                                    or rawget(getgenv(), "__pulseTouchFlinging") == true) do
+                                task.wait(0.1)
+                            end
+                            local stableSince, lastTp = nil, 0
+                            local deadline = os.clock() + 20
+                            while os.clock() < deadline do
+                                task.wait(0.05)
+                                local char = localPlayer.Character
+                                if char ~= startChar or enabled then
+                                    break
+                                end
+                                local root = char and char:FindFirstChild("HumanoidRootPart")
+                                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                                if not root or not hum or hum.Health <= 0 then
+                                    break
+                                end
+                                local away = (root.Position - homeCF.Position).Magnitude
+                                local speed = root.AssemblyLinearVelocity.Magnitude
+                                if away > 4 or speed > 40 then
+                                    stableSince = nil
+                                    if os.clock() - lastTp > 0.1 then
+                                        lastTp = os.clock()
+                                        root.AssemblyLinearVelocity = Vector3.zero
+                                        root.AssemblyAngularVelocity = Vector3.zero
+                                        root.CFrame = homeCF
+                                    end
+                                else
+                                    stableSince = stableSince or os.clock()
+                                    if os.clock() - stableSince >= 3 then
+                                        break
+                                    end
+                                end
+                            end
+                        end)
+                    end
                 end)
             end
             local pulseMobileBtns = Instance.new("ScreenGui")
@@ -96502,6 +96596,152 @@ local function createNativeLibrary()
                         end
                     end
                 end
+                -- ДОП. ПРЕДИКТЫ (всегда включены): speed / CFrame-speed / TPWalk / fly / резкий разворот
+                pulseAimX.extraHyps = function(hist, tNow, horizon, hyps, mode)
+                    local last = hist[#hist]
+                    if not last or #hist < 6 then
+                        return
+                    end
+                    local maxW = 0
+                    for _, item in ipairs(hyps) do
+                        if item.w > maxW then
+                            maxW = item.w
+                        end
+                    end
+                    if maxW <= 0 then
+                        maxW = 0.3
+                    end
+                    local vNow = pulseAimX.kinVel(hist, tNow, 0.14)
+                    if not vNow then
+                        return
+                    end
+                    local vLong = pulseAimX.kinVel(hist, tNow, 0.3) or vNow
+                    local vShort = pulseAimX.kinVel(hist, tNow, 0.07) or vNow
+                    local fNow = Vector3.new(vNow.X, 0, vNow.Z)
+                    local fLong = Vector3.new(vLong.X, 0, vLong.Z)
+                    local fShort = Vector3.new(vShort.X, 0, vShort.Z)
+                    local rep = typeof(last.v) == "Vector3" and Vector3.new(last.v.X, 0, last.v.Z) or Vector3.zero
+                    local steps = math.max(2, math.ceil(horizon * 30))
+                    local function build(vel)
+                        local traj = {}
+                        for i = 0, steps do
+                            local e = horizon * i / steps
+                            traj[#traj + 1] = { tau = e, p = last.p + vel * e }
+                        end
+                        return traj
+                    end
+                    local blended = fNow * 0.6 + fLong * 0.4
+                    if blended.Magnitude > 900 then
+                        blended = blended.Unit * 900
+                    end
+                    -- резкая смена направления: верим только самому свежему окну
+                    local turned = false
+                    if fShort.Magnitude > 3 and fLong.Magnitude > 3 then
+                        local ang = math.deg(math.acos(math.clamp(fShort.Unit:Dot(fLong.Unit), -1, 1)))
+                        turned = ang > 35
+                    end
+                    if turned then
+                        blended = fShort
+                        for _, item in ipairs(hyps) do
+                            if item.kind == "md" or item.kind == "mdE" or item.kind == "mdL" or item.kind == "mdv" then
+                                item.w = item.w * 0.4
+                            end
+                        end
+                    end
+                    local airNow = last.air
+                    local vy = airNow and math.clamp(vNow.Y, -60, 60) or 0
+                    -- speed prediction
+                    if blended.Magnitude > 1.5 then
+                        local traj = build(Vector3.new(blended.X, vy, blended.Z))
+                        if not airNow then
+                            pcall(function()
+                                traj = pulseAimX.clampTraj(traj, pulseAimX.moveParams()) or traj
+                            end)
+                        end
+                        hyps[#hyps + 1] = { kind = "spd", w = maxW * (turned and 1.2 or 0.35), traj = traj }
+                    end
+                    -- CFrame speed / TPWalk: Velocity ~0 или меньше смещения, либо скорость заметно выше WalkSpeed
+                    local cfLike = fLong.Magnitude > 8 and rep.Magnitude < fLong.Magnitude * 0.5
+                    local tpLike = not cfLike and fLong.Magnitude > 8 and fLong.Magnitude > (last.ws or 16) * 1.25
+                    if cfLike or tpLike then
+                        for _, item in ipairs(hyps) do
+                            if item.kind == "vel" or item.kind == "velf" or item.kind == "cv" then
+                                item.w = item.w * 0.3
+                            end
+                        end
+                        local dir = fLong.Magnitude > 0.1 and fLong.Unit or Vector3.zero
+                        hyps[#hyps + 1] = {
+                            kind = "cfs",
+                            w = maxW * 1.4,
+                            traj = build(dir * math.min(fLong.Magnitude, 900) + Vector3.new(0, vy, 0)),
+                        }
+                    end
+                    -- fling prediction: цель флингится (скорость/дрожание огромные) -> целимся в центр масс, а не в мгновенную позицию
+                    do
+                        local n = #hist
+                        local function meanOver(t0, t1)
+                            local sum, c = Vector3.zero, 0
+                            for i = n, 1, -1 do
+                                local sm = hist[i]
+                                if sm.t < t0 then
+                                    break
+                                end
+                                if sm.t <= t1 then
+                                    sum = sum + sm.p
+                                    c = c + 1
+                                end
+                            end
+                            return c >= 3 and sum / c or nil
+                        end
+                        local m1 = meanOver(tNow - 0.25, tNow)
+                        local m0 = meanOver(tNow - 0.5, tNow - 0.25)
+                        if m1 and m0 then
+                            local spread, c = 0, 0
+                            for i = n, 1, -1 do
+                                local sm = hist[i]
+                                if sm.t < tNow - 0.25 then
+                                    break
+                                end
+                                spread = spread + (sm.p - m1).Magnitude
+                                c = c + 1
+                            end
+                            spread = c > 0 and spread / c or 0
+                            local peak = math.max(vNow.Magnitude, vShort.Magnitude)
+                            local flinging = spread > 5 and peak > 150 or vShort.Magnitude > 1500
+                            if flinging then
+                                local center = (m1 - m0) / 0.25
+                                if center.Magnitude > 900 then
+                                    center = center.Unit * 900
+                                end
+                                for _, item in ipairs(hyps) do
+                                    item.w = item.w * 0.5
+                                end
+                                local traj = {}
+                                for i = 0, steps do
+                                    local e = horizon * i / steps
+                                    traj[#traj + 1] = { tau = e, p = m1 + center * (e + 0.125) }
+                                end
+                                hyps[#hyps + 1] = { kind = "flingP", w = maxW * 1.3, traj = traj }
+                            end
+                        end
+                    end
+                    -- fly prediction: в воздухе нет ускорения вниз
+                    if airNow or last.st == Enum.HumanoidStateType.Freefall or last.st == Enum.HumanoidStateType.Flying then
+                        local early = pulseAimX.kinVel(hist, tNow - 0.15, 0.14)
+                        if early and #hist >= 8 then
+                            local g = (pulseAimX.G or workspace.Gravity) * 0.15
+                            if math.abs(vNow.Y - early.Y) < g * 0.3 and math.abs(vNow.Y) < 80
+                                and (fNow.Magnitude > 2 or math.abs(vNow.Y) > 2) then
+                                for _, item in ipairs(hyps) do
+                                    if item.kind == "arc3" or item.kind == "ca" then
+                                        item.w = item.w * 0.4
+                                    end
+                                end
+                                hyps[#hyps + 1] = { kind = "fly", w = maxW * 1.2, traj = build(Vector3.new(blended.X, vNow.Y, blended.Z)) }
+                            end
+                        end
+                    end
+                end
                 pulseAimX.passthrough = PULSE_NV(function()
                     local entries3 = {}
                     pcall(function()
@@ -97040,11 +97280,11 @@ local function createNativeLibrary()
                         (posAtResult3 - posAtResult2).Magnitude
                         < 0.35 * math.max(posAtResult3.Magnitude, posAtResult2.Magnitude) + 3
                     then
-                        return posAtResult2.Magnitude < 400 and posAtResult2 or Vector3.zero
+                        return posAtResult2.Magnitude < 1200 and posAtResult2 or Vector3.zero
                     end
                     posAtResult3 = pulseAimX.posAt(argument2, calculatedValue - 0.025)
                     calculatedValue = posAtResult3 and (posAtResult - posAtResult3) / 0.025 or Vector3.zero
-                    if calculatedValue.Magnitude > 300 then
+                    if calculatedValue.Magnitude > 1200 then
                         return Vector3.zero
                     end
                     return calculatedValue
@@ -97284,7 +97524,7 @@ local function createNativeLibrary()
                                 end
                             end
                             counter = if magnitude
-                                then if magnitude < 400 then if magnitude > counter then magnitude else counter else counter
+                                then if magnitude < 1200 then if magnitude > counter then magnitude else counter else counter
                                 else counter
                         else
                         end
@@ -97314,7 +97554,7 @@ local function createNativeLibrary()
                                 local x, z = mag.v.X, mag.v.Z
                                 local sqrtResult = math.sqrt(x * x + z * z)
                                 if sqrtResult > (pulseAimX.velFitMinV or 30) then
-                                    if sqrtResult < 400 then
+                                    if sqrtResult < 1200 then
                                         local value = pulseAimX.at(h, mag.t - deg)
                                         local calculatedValue = value and value.md
                                         if calculatedValue then
@@ -100027,7 +100267,7 @@ local function createNativeLibrary()
                         return maximumValue
                     end
                     position = Vector3.new(calculatedValue.X, 0, calculatedValue.Z)
-                    position = if position.Magnitude > 150 then position.Unit * 150 else position
+                    position = if position.Magnitude > 900 then position.Unit * 900 else position
                     minimumValue = argument2[count].air and math.clamp(calculatedValue.Y, -60, 60) or 0
                     local vel, entries3 = Vector3.new(position.X, minimumValue, position.Z), {}
                     for key, item in ipairs((callback3(0.6))) do
@@ -100346,7 +100586,7 @@ local function createNativeLibrary()
                     else
                     end
                     local tausResult, now = pulseAimX.taus(mode, zero, calculatedValue), os.clock()
-                    zero = math.clamp(now - tNow + (pulseAimX.planDur or 0.01), 0, 0.15)
+                    zero = math.clamp(math.clamp(now - tNow + (pulseAimX.planDur or 0.01), 0, 0.15) + (getgenv().__pulseMsEx and getgenv().__pulseMsEx() or 0), 0, 0.5)
                     for unused, item in ipairs(tausResult) do
                         item.tau = item.tau + zero
                     end
@@ -100509,6 +100749,7 @@ local function createNativeLibrary()
                             hyps[#hyps + 1] = { kind = "airRev", w = trajAtResult * 0.06, traj = traj4 }
                         end
                     end
+                    pcall(pulseAimX.extraHyps, hist, tNow, rootPart, hyps, mode)
                     hyps = if lastAnom
                             and pulseAimX.resolver == true
                             and not (pulseAimX.resSpikeOff == true and (lastAnom.jumps or 0) >= 5)
@@ -161701,6 +161942,59 @@ return function(M, page, cfg, env, connect, input, create, cleanup, notify)
             settings.flickReturn = value
         end,
     })
+    -- Auto MS Prediction: добавка к упреждению от пинга и его скачков (ручной ползунок суммируется)
+    do
+        local statsService = game:GetService("Stats")
+        local ring, autoOn, autoMs = {}, true, 0
+        local function pingNow()
+            local ok, v = pcall(function()
+                return statsService.Network.ServerStatsItem["Data Ping"]:GetValue()
+            end)
+            return ok and type(v) == "number" and v == v and v / 1000 or nil
+        end
+        local last = 0
+        connect(game:GetService("RunService").Heartbeat, function()
+            local t = os.clock()
+            if t - last < 0.1 then
+                return
+            end
+            last = t
+            local p = pingNow()
+            if not p then
+                return
+            end
+            ring[#ring + 1] = p
+            if #ring > 30 then
+                table.remove(ring, 1)
+            end
+            local mean, n = 0, #ring
+            for i = 1, n do
+                mean = mean + ring[i]
+            end
+            mean = mean / n
+            local var = 0
+            for i = 1, n do
+                var = var + (ring[i] - mean) ^ 2
+            end
+            local sd = math.sqrt(var / n)
+            -- выше ~80 мс пинга движок недооценивает сдвиг, плюс скачки пинга
+            local target = math.clamp((mean - 0.08) * 0.5, 0, 0.1) + math.clamp(sd * 1.0, 0, 0.05)
+            autoMs = autoMs + (target - autoMs) * 0.2
+        end)
+        env.__pulseMsEx = function()
+            return (tonumber(settings.predEx) or 0) + (autoOn and autoMs or 0)
+        end
+        cleanup(function()
+            env.__pulseMsEx = nil
+        end)
+        sheriff:Toggle({
+            Text = "Auto MS Prediction",
+            Default = true,
+            Callback = function(on)
+                autoOn = on == true
+            end,
+        })
+    end
     sheriff:Slider({
         Text = "Prediction (ms)",
         Min = 0,
